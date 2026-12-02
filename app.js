@@ -31,31 +31,58 @@ app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// --- Helper function to estimate line breaks (simplified) ---
+// Wrap text at word boundaries and split long words when necessary.
 function estimateLines(text, font, fontSize, maxWidth) {
-    const words = text.split(' ');
-    if (!words.length || text.trim() === '') return [''];
+    const normalizedText = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!normalizedText) return [''];
 
-    let currentLine = words[0];
-    if (!currentLine && words.length > 1) currentLine = words[1] || '';
-    else if (!currentLine) return [''];
+    const lines = [];
+    let currentLine = '';
 
-    let lines = [];
-    for (let i = 1; i < words.length; i++) {
-        const word = words[i];
-        if (word.trim() === '') continue;
-
-        const testLine = `${currentLine} ${word}`;
-        const testWidth = font.widthOfTextAtSize(testLine, fontSize);
-        if (testWidth <= maxWidth) {
+    for (const word of normalizedText.split(' ')) {
+        const testLine = currentLine ? `${currentLine} ${word}` : word;
+        if (font.widthOfTextAtSize(testLine, fontSize) <= maxWidth) {
             currentLine = testLine;
-        } else {
-            lines.push(currentLine);
-            currentLine = word;
+            continue;
         }
+
+        if (currentLine) {
+            lines.push(currentLine);
+            currentLine = '';
+        }
+
+        if (font.widthOfTextAtSize(word, fontSize) <= maxWidth) {
+            currentLine = word;
+            continue;
+        }
+
+        let part = '';
+        for (const character of word) {
+            const testPart = part + character;
+            if (font.widthOfTextAtSize(testPart, fontSize) <= maxWidth) {
+                part = testPart;
+            } else {
+                if (part) lines.push(part);
+                part = character;
+            }
+        }
+        currentLine = part;
     }
-    lines.push(currentLine);
+
+    if (currentLine) lines.push(currentLine);
     return lines;
+}
+
+function getFittedText(font, text, preferredSize, maxWidth, maxHeight) {
+    let fontSize = preferredSize;
+    let lines = estimateLines(text, font, fontSize, maxWidth);
+
+    while (fontSize > 20 && ((lines.length - 1) * fontSize * 1.18 + fontSize > maxHeight)) {
+        fontSize -= 2;
+        lines = estimateLines(text, font, fontSize, maxWidth);
+    }
+
+    return { fontSize, lineHeight: fontSize * 1.18, lines };
 }
 
 
@@ -75,8 +102,9 @@ async function generateCertificatePdfBytes(userName, trainingType, date, templat
 
     // --- Function to draw text with true centering for each line ---
     const drawCenteredWrappedText = (text, options) => {
-        const { font, fontSize, color, maxWidth, lineHeight, initialY, page } = options;
-        const lines = estimateLines(text, font, fontSize, maxWidth);
+        const { font, preferredSize, color, maxWidth, maxHeight, initialY, page } = options;
+        const fitted = getFittedText(font, text, preferredSize, maxWidth, maxHeight);
+        const { fontSize, lineHeight, lines } = fitted;
         const numberOfLines = lines.length;
 
         // Calculate the Y for the first line to achieve bottom alignment of the block
@@ -100,45 +128,34 @@ async function generateCertificatePdfBytes(userName, trainingType, date, templat
 
 
     // 1. Draw Recipient's Name (True Centered, Bottom-Aligned Vertically)
-    const userNameFontSize = 48;
     const userNameText = String(userName || '');
     const maxWidthForUserName = 11.45 * 72; // 824.4 points
-    const userNameLineHeight = userNameFontSize * 1.2;
+    const maxHeightForUserName = 1.25 * 72; // 90 points
     const targetBottomYForUserName = 520; // Your Y for username's LAST line baseline
 
     drawCenteredWrappedText(userNameText, {
         font: georgiaBoldFont,
-        fontSize: userNameFontSize,
+        preferredSize: 48,
         color: rgb(0, 0, 0),
         maxWidth: maxWidthForUserName,
-        lineHeight: userNameLineHeight,
+        maxHeight: maxHeightForUserName,
         initialY: targetBottomYForUserName, // This is where the last line's baseline will be
         page: firstPage
     });
 
 
     // 2. Draw Training Type (True Centered, Bottom-Aligned Vertically)
-    const trainingTypeFontSize = 32;
     const trainingTypeText = String(trainingType || '');
     const maxWidthForTrainingType = 11.85 * 72; // 853.2 points
     const maxHeightForTrainingType = 0.83 * 72; // 59.76 points (for reference)
-    const trainingTypeLineHeight = trainingTypeFontSize * 1.2;
     const targetBottomYForTrainingType = 370; // Your Y for training type's LAST line baseline
-
-    // Estimate lines for Training Type for height warning (optional)
-    const trainingTypeLinesArray = estimateLines(trainingTypeText, georgiaBoldFont, trainingTypeFontSize, maxWidthForTrainingType);
-    const numberOfTrainingTypeLines = trainingTypeLinesArray.length;
-    const totalTrainingTypeTextHeight = (numberOfTrainingTypeLines -1) * trainingTypeLineHeight + trainingTypeFontSize;
-    if (totalTrainingTypeTextHeight > maxHeightForTrainingType) {
-        console.warn(`Warning: Training Type text "${trainingTypeText}" might exceed defined height.`);
-    }
 
     drawCenteredWrappedText(trainingTypeText, {
         font: georgiaBoldFont,
-        fontSize: trainingTypeFontSize,
+        preferredSize: 32,
         color: rgb(0, 0, 0),
         maxWidth: maxWidthForTrainingType,
-        lineHeight: trainingTypeLineHeight,
+        maxHeight: maxHeightForTrainingType,
         initialY: targetBottomYForTrainingType, // This is where the last line's baseline will be
         page: firstPage
     });
